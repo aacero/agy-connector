@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Agy Connector Fixture A</title>
+</head>
+<body>
+  <h1>Fixture Page A</h1>
+  <p id="status">Initial status</p>
+  <p style="display:none">HIDDEN_SECRET_MUST_NOT_LEAK</p>
+
+  <label for="note">Note</label>
+  <input id="note" type="text" placeholder="Enter note">
+
+  <label for="pw">Password</label>
+  <input id="pw" type="password" value="hunter2-super-secret">
+
+  <label for="env">Environment</label>
+  <select id="env">
+    <option value="dev">Development</option>
+    <option value="prod">Production</option>
+  </select>
+
+  <button id="apply" type="button">Apply &quot;C:\path&quot;</button>
+  <a id="nextLink" href="/page-b.html?token=secret-link-token-123456&amp;page=2">Go to Page B</a>
+
+  <script>
+    document.getElementById("apply").addEventListener("click", () => {
+      const note = document.getElementById("note").value;
+      const env = document.getElementById("env").value;
+      document.getElementById("status").textContent = `Applied: ${note} (${env})`;
+    });
+  </script>
+</body>
+</html>

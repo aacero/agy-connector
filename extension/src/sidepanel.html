@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agy Connector</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="status-group">
+      <span id="dot" class="dot off" aria-hidden="true"></span>
+      <span id="status" class="status-text">Initializing…</span>
+    </div>
+    <div class="topbar-actions">
+      <button id="refreshBtn" class="icon-btn" type="button" title="Refresh conversations and tabs" aria-label="Refresh">↻</button>
+      <button id="settingsBtn" class="icon-btn" type="button" title="Settings &amp; pairing" aria-label="Settings">⚙</button>
+    </div>
+  </header>
+
+  <main class="content">
+    <div id="banner" class="banner hidden" role="status"></div>
+
+    <section id="setupCard" class="card hidden">
+      <h2>Pair with agy CLI</h2>
+      <p id="companionDetectText" class="muted">Checking local broker on 127.0.0.1:8769…</p>
+      <ol class="steps">
+        <li>Install the native plugin once: <code>./scripts/install.sh</code></li>
+        <li>Copy the local pairing code printed by the installer (or run <code>agy-connector pairing-code</code>).</li>
+        <li>Paste it in Settings to pair this Chrome profile.</li>
+      </ol>
+      <div class="row">
+        <button id="probeBtn" class="btn secondary" type="button">Check broker</button>
+        <button id="openSettingsBtn" class="btn primary" type="button">Enter pairing code</button>
+      </div>
+    </section>
+
+    <section id="settingsCard" class="card hidden">
+      <div class="card-head">
+        <h2>Settings &amp; Pairing</h2>
+        <button id="closeSettingsBtn" class="text-btn" type="button">Done</button>
+      </div>
+      <form id="settingsForm" class="stack">
+        <label class="field">
+          <span>Chrome profile name</span>
+          <input id="browserNameInput" type="text" maxlength="120" placeholder="Work Chrome" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Local broker URL (loopback only)</span>
+          <input id="bridgeUrlInput" type="text" placeholder="ws://127.0.0.1:8769" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Pairing code</span>
+          <input id="pairingCodeInput" type="password" placeholder="Paste code from installer" autocomplete="off">
+        </label>
+        <label class="toggle">
+          <input id="showOverlayInput" type="checkbox">
+          <span>Show subtle border overlay while agy acts on a tab</span>
+        </label>
+        <label class="toggle">
+          <input id="trustedInputCheckbox" type="checkbox">
+          <span>Trusted input via Chrome Debugger (shows Chrome's yellow debugging banner; auto-handles dialogs)</span>
+        </label>
+        <div class="row">
+          <button id="saveSettingsBtn" class="btn primary" type="submit">Save &amp; Pair</button>
+          <button id="unpairBtn" class="btn danger" type="button">Unpair</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="scopeCard" class="card">
+      <div class="card-head">
+        <h2>agy Conversation</h2>
+        <span id="agentPill" class="pill off">broker offline</span>
+      </div>
+      <input id="sessionFilter" class="search-input" type="search" placeholder="Filter conversations by title or workspace…" autocomplete="off">
+      <select id="sessionSelect" aria-label="Select agy conversation"></select>
+      <div id="scopeMeta" class="scope-meta hidden">
+        <code id="scopeIdText"></code>
+        <button id="copyIdBtn" class="text-btn" type="button">Copy ID</button>
+      </div>
+    </section>
+
+    <section id="tabsCard" class="card">
+      <div class="card-head">
+        <h2>Attached Tabs</h2>
+        <button id="chooseTabsBtn" class="text-btn" type="button">Choose tabs</button>
+      </div>
+
+      <div id="activeTabBox" class="active-tab-box">
+        <div class="active-tab-info">
+          <div class="active-tab-label">Current Chrome tab</div>
+          <div id="activeTabTitle" class="tab-title">No active tab</div>
+          <div id="activeTabUrl" class="tab-url muted"></div>
+        </div>
+        <button id="attachCurrentBtn" class="btn primary small" type="button" disabled>Attach current</button>
+      </div>
+      <p id="activeTabReason" class="warn-text hidden"></p>
+
+      <div id="attachedList" class="tab-list"></div>
+
+      <div id="tabPicker" class="picker hidden">
+        <div class="picker-head">
+          <span>All open Chrome tabs</span>
+          <button id="closePickerBtn" class="text-btn" type="button">Hide</button>
+        </div>
+        <div id="pickerList" class="tab-list"></div>
+      </div>
+    </section>
+
+    <footer class="footer muted">
+      Local loopback only (<code>127.0.0.1</code>). Your agy conversation can only see and control tabs explicitly attached above. Continue chatting in your terminal.
+    </footer>
+  </main>
+
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

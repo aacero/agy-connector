@@ -1,0 +1,16 @@
+{
+  "agy-connector-scope": {
+    "PreToolUse": [
+      {
+        "matcher": "call_mcp_tool|mcp_agy-connector_.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 ./hooks/scope_bind.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

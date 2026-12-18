@@ -1,0 +1,30 @@
+{
+  "mcpServers": {
+    "chrome": {
+      "command": "python3",
+      "args": [
+        "-c",
+        "import os, pathlib, runpy; root = os.environ.get('PLUGIN_ROOT') or str(pathlib.Path.home() / '.gemini/config/plugins/agy-connector'); runpy.run_path(os.path.join(root, 'connector', 'mcp_server.py'), run_name='__main__')"
+      ],
+      "tools": {
+        "bridge_status": { "eager": true },
+        "bridge_open": { "eager": true },
+        "bridge_snapshot": { "eager": true },
+        "bridge_read": { "eager": true },
+        "bridge_click": { "eager": true },
+        "bridge_type": { "eager": true },
+        "bridge_screenshot": { "eager": true },
+        "bridge_scroll": { "eager": true },
+        "bridge_key": { "eager": true },
+        "bridge_hover": { "eager": true },
+        "bridge_select": { "eager": true },
+        "bridge_drag": { "eager": true },
+        "bridge_find": { "eager": true },
+        "bridge_nav": { "eager": true },
+        "bridge_tab": { "eager": true },
+        "bridge_wait": { "eager": true },
+        "bridge_current_url": { "eager": true }
+      }
+    }
+  }
+}

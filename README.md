@@ -1,0 +1,120 @@
+# Agy Connector
+
+A local-first Chrome Manifest V3 extension and native **`agy` CLI plugin** that connects an exact `agy` conversation to explicitly attached tabs in your real, signed-in Google Chrome profile.
+
+Inspired by and adapted from [Hermes Connector](https://github.com/CorsenAI/hermes-connector) (v0.2.6 architecture and security model, MIT licensed), rebuilt cleanly for `agy` CLI with zero external runtime dependencies.
+
+## How it works
+
+```text
+agy CLI conversation (terminal)
+  ├─ PreToolUse hook (hooks/scope_bind.py)
+  │    mints single-use HMAC scope token bound to exact conversationId + tool
+  └─ MCP stdio server (connector/mcp_server.py)
+       verifies scope token -> sends action over loopback WebSocket
+         ↓
+Local multiplexed broker (127.0.0.1:8769, pure Python stdlib)
+  ├─ mutual role-bound HMAC-SHA256 authentication (browser vs agent)
+  ├─ exact (profileId, conversationId) -> Chrome profile routing
+  └─ read-only agy conversation discovery (conversation_summaries.db)
+         ↓
+Chrome MV3 extension (extension/)
+  ├─ companion-only side panel (conversation picker + explicit tab attachment)
+  ├─ fail-closed per-conversation tab scope (no active-tab fallback)
+  └─ isolated-world page actions, URL/password redaction, optional CDP trusted input
+```
+
+## Key properties
+
+- **Zero external runtime dependencies**: pure Python 3.10+ stdlib (RFC 6455 WebSocket server/client, MCP JSON-RPC 2.0 stdio server, SQLite read-only session reader) + vanilla ES-module Chrome MV3 extension.
+- **Exact `conversationId` isolation**: a `PreToolUse` hook intercepts every `agy-connector` MCP tool call (both eager `mcp_agy-connector_*` and lazy `call_mcp_tool`), mints a single-use, time-bounded HMAC-SHA256 token tied to `(conversationId, toolName)`, and injects it via `overwrite`. The MCP server fails closed if the token is missing, forged, expired, or replayed.
+- **Works with `agy --sandbox`**: browser actions go through MCP rather than `run_command`.
+- **Native screenshot vision**: `bridge_screenshot` returns an MCP `image` content block alongside metadata so `agy` can inspect screenshots directly.
+- **Explicit tab boundary**: a tab is invisible and unreachable until you attach it to a specific `agy` conversation in the Chrome side panel. Concurrent `agy` terminals stay isolated, each with its own attached tabs.
+- **Local-only security**: loopback-only broker (`127.0.0.1:8769`), `chrome-extension://` Origin enforcement, mutual HMAC pairing (pairing code never sent over the wire), sensitive input & URL credential redaction, and `chrome.debugger` off by default.
+
+## Quick start (Linux / macOS)
+
+### 1. Install the `agy` plugin and start the local broker
+
+```bash
+./scripts/install.sh
+# Or for live development (symlinks ~/.gemini/config/plugins/agy-connector):
+./scripts/install.sh --link
+```
+
+The installer:
+- deploys `agy-plugin/` to `~/.gemini/config/plugins/agy-connector` (and validates it with `agy plugin validate --strict`),
+- installs the `agy-connector` CLI helper to `~/.local/bin/agy-connector`,
+- creates `~/.gemini/agy-connector/credentials.json` (mode `0600`, preserving any existing pairing code),
+- starts the detached loopback broker on `ws://127.0.0.1:8769`, and
+- prints your private pairing code.
+
+### 2. Load the Chrome extension
+
+1. Open `chrome://extensions` in Chrome (or Chromium) and turn on **Developer mode**.
+2. Click **Load unpacked** and select this repository's `extension/` directory.
+3. Click the **Agy Connector** toolbar icon (or press `Ctrl+Shift+A` / `Cmd+Shift+A`) to open the side panel.
+4. Click **⚙** (Settings), paste the pairing code printed by `install.sh`, and click **Save & Pair**.
+
+### 3. Attach a tab and use `agy`
+
+1. Start (or restart) `agy` in your terminal so it loads the newly installed plugin.
+2. In the Chrome side panel, select your `agy` conversation and click **Attach current** (or **Choose tabs**).
+3. Ask `agy` in your terminal to inspect or interact with the attached tab, e.g.:
+   - *"Check `bridge_status`, take a snapshot of my attached tab, and summarize the open issues."*
+   - *"Take a screenshot of my attached tab and check why the sidebar is overlapping."*
+
+## MCP tools exposed to `agy`
+
+| Tool | Description |
+| --- | --- |
+| `bridge_status` | Check broker link, connected Chrome profiles, and attached tabs for this conversation |
+| `bridge_open` | Navigate the active attached tab to an `http://` or `https://` URL |
+| `bridge_snapshot` | Accessibility snapshot with `[ref_N]` handles (hidden DOM & sensitive inputs redacted) |
+| `bridge_read` | Read visible page text with secret URL redaction |
+| `bridge_click` | Click an element by `[ref_N]` |
+| `bridge_type` | Type text into an editable field by `[ref_N]` (optional `submit: true`) |
+| `bridge_screenshot` | Capture PNG screenshot of the active attached tab (returned as native MCP image) |
+| `bridge_scroll` | Scroll `down`, `up`, `top`, `bottom`, or scroll a `[ref_N]` into view |
+| `bridge_key` | Press a key or shortcut combo (`Enter`, `Escape`, `Control+a`, etc.) |
+| `bridge_hover` | Hover over a `[ref_N]` element |
+| `bridge_select` | Choose an option in a `<select>` by value or label |
+| `bridge_drag` | Drag one `[ref_N]` element onto another |
+| `bridge_find` | Search visible page text and scroll to first match |
+| `bridge_nav` | Browser history: `back`, `forward`, `reload` |
+| `bridge_tab` | Manage tabs inside this conversation's scope: `list`, `new`, `switch`, `close` |
+| `bridge_wait` | Bounded wait (`0..15000` ms) |
+| `bridge_current_url` | Get sanitized URL and title of the active attached tab |
+
+## Companion CLI
+
+```bash
+agy-connector pairing-code     # Show current pairing code
+agy-connector rotate-secret    # Rotate pairing code and restart broker
+agy-connector status           # Inspect broker and connected Chrome profiles
+agy-connector sessions         # List discovered agy conversations
+agy-connector broker status    # Check detached broker status (start|stop|restart|status)
+```
+
+## Running tests
+
+```bash
+python3 tests/run_all.py           # Fast unit, integration, installer & plugin validation
+python3 tests/run_all.py --e2e     # Full suite including live headless Chromium E2E
+```
+
+Or individually:
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py' -v
+node --test tests/*.test.mjs
+python3 tests/e2e_chromium.py
+```
+
+## Uninstall
+
+```bash
+./scripts/uninstall.sh          # Keeps ~/.gemini/agy-connector/credentials.json
+./scripts/uninstall.sh --purge  # Also deletes local credentials and broker state
+```
