@@ -4,6 +4,10 @@ A local-first Chrome Manifest V3 extension and native **`agy` CLI plugin** that 
 
 Inspired by and adapted from [Hermes Connector](https://github.com/CorsenAI/hermes-connector) (v0.2.6 architecture and security model, MIT licensed), rebuilt cleanly for `agy` CLI with zero external runtime dependencies.
 
+![Agy Connector driving a live scid-web Chrome tab from agy CLI](docs/agy-connector-scid-web.gif)
+
+*Live 8-step walkthrough: `agy` CLI driving an explicitly attached [`scid-web`](https://github.com/whelanh/scidCommunity) Chrome tab — querying a 13.5M-game Opening Tree, filtering Sicilian Najdorf games, running native Stockfish 19 3PV analysis, and stepping through spoiler-free Quiz mode drills.*
+
 ## How it works
 
 ```text
