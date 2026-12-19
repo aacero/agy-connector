@@ -1,5 +1,6 @@
 // Optional user-enabled "Trusted input" mode via chrome.debugger (CDP).
 // OFF by default so Chrome's debugger banner never appears unless opted in.
+// Adapted from Hermes Connector (https://github.com/CorsenAI/hermes-connector, by Corsen AI), MIT License.
 
 const attached = new Set();
 const authorizers = new Map();

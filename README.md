@@ -1,8 +1,6 @@
 # Agy Connector
 
-A local-first Chrome Manifest V3 extension and native **`agy` CLI plugin** that connects an exact `agy` conversation to explicitly attached tabs in your real, signed-in Google Chrome profile.
-
-Inspired by and adapted from [Hermes Connector](https://github.com/CorsenAI/hermes-connector) (v0.2.6 architecture and security model, MIT licensed), rebuilt cleanly for `agy` CLI with zero external runtime dependencies.
+A port and adaptation of **[Corsen AI's Hermes Connector](https://github.com/CorsenAI/hermes-connector)** (MIT License) for **`agy` CLI** — combining a local-first Chrome Manifest V3 extension with a native `agy` plugin so each terminal conversation can control only the signed-in Chrome tabs you explicitly attach to it.
 
 ![Agy Connector driving a live scid-web Chrome tab from agy CLI](docs/agy-connector-scid-web.gif)
 
@@ -122,3 +120,12 @@ python3 tests/e2e_chromium.py
 ./scripts/uninstall.sh          # Keeps ~/.gemini/agy-connector/credentials.json
 ./scripts/uninstall.sh --purge  # Also deletes local credentials and broker state
 ```
+
+## Credits & Upstream Attribution
+
+**Agy Connector** is a port and adaptation of **[Hermes Connector](https://github.com/CorsenAI/hermes-connector)** by **[Corsen AI](https://corsen.ai/)** (MIT License, v0.2.4–v0.2.6):
+
+- **Ported / adapted from Corsen AI's Hermes Connector:** the multiplexed loopback broker architecture, role-bound mutual HMAC challenge/response protocol, cross-browser ownership transfer (`binding_revoked`), companion session query pattern, the 17 `bridge_*` tool shapes, and the core Chrome MV3 extension security and DOM engine (`extension/src/page-actions.js`, `cdp.js`, `bindings.js`, and `background.js`).
+- **Built new for `agy` CLI:** the native `agy` plugin bundle (`plugin.json`, `mcp_config.json`, `hooks.json`), `PreToolUse` single-use HMAC scope-token injection (`scope_bind.py` / `scope_token.py`), pure-stdlib MCP JSON-RPC 2.0 stdio server with native `image/png` screenshots (`mcp_server.py`), pure-stdlib RFC 6455 WebSocket transport (`ws_proto.py`) and zero-dependency broker/client rewrites (`broker.py`, `bridge_client.py`), read-only `agy` SQLite session discovery (`sessions.py`), the companion-only side panel UI (`sidepanel.*`), installers, and the stdlib-CDP headless Chromium E2E test suite.
+
+Unofficial community project; not affiliated with or endorsed by Google or Corsen AI. Released under the [MIT License](LICENSE).

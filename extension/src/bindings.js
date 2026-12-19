@@ -1,4 +1,5 @@
 // Pure helpers for the per-agy-conversation tab registry.
+// Adapted from Hermes Connector (https://github.com/CorsenAI/hermes-connector, by Corsen AI), MIT License.
 
 export function scopeKey(profileId, sessionId) {
   if (!profileId || !sessionId) throw new Error("profileId and sessionId are required");

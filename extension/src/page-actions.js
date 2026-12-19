@@ -1,5 +1,6 @@
 // Self-contained functions injected into the ISOLATED world via chrome.scripting.executeScript.
 // Each exported function must be self-contained (cannot reference module scope).
+// Adapted from Hermes Connector (https://github.com/CorsenAI/hermes-connector, by Corsen AI), MIT License.
 
 export function buildSnapshot(maxChars) {
   const S = (window.__agyConnectorBridge = window.__agyConnectorBridge || {});

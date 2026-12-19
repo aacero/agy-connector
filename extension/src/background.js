@@ -1,6 +1,7 @@
 // MV3 service worker: owns the direct WebSocket link to the local Agy Connector
 // loopback broker, mutual HMAC pairing, exact conversation->tab bindings,
 // companion session queries, and fail-closed browser action execution.
+// Adapted from Hermes Connector (https://github.com/CorsenAI/hermes-connector, by Corsen AI), MIT License.
 
 import {
   ACTION,
