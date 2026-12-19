@@ -20,6 +20,13 @@ from connector import bridge_client, broker, mcp_server, scope_token, ws_proto
 from hooks import scope_bind
 
 
+def _unwrap_framed_json(text: str) -> dict:
+    lines = text.splitlines()
+    assert lines[0].startswith("[BEGIN UNTRUSTED BROWSER DATA ("), f"missing start frame: {lines[0]!r}"
+    assert lines[-1].startswith("[END UNTRUSTED BROWSER DATA nonce="), f"missing end frame: {lines[-1]!r}"
+    return json.loads("\n".join(lines[1:-1]))
+
+
 class FakeBrowser:
     """Simulated Chrome extension speaking the exact broker WebSocket protocol."""
 
@@ -198,6 +205,16 @@ class BrokerAndMcpIntegrationTest(unittest.IsolatedAsyncioTestCase):
         denied2 = await no_origin.connect(origin="")
         self.assertEqual(denied2["type"], "pair_denied")
 
+        # Repeated auth failures trigger broker AuthRateLimiter lockout
+        limiter = broker.AuthRateLimiter(max_failures=2, window_seconds=60.0, lockout_seconds=30.0)
+        self.assertEqual(limiter.record_failure("127.0.0.1", now=100.0), 0.0)
+        self.assertEqual(limiter.record_failure("127.0.0.1", now=101.0), 30.0)
+        blocked, remaining = limiter.is_blocked("127.0.0.1", now=105.0)
+        self.assertTrue(blocked)
+        self.assertAlmostEqual(remaining, 26.0)
+        limiter.record_success("127.0.0.1")
+        self.assertEqual(limiter.is_blocked("127.0.0.1", now=106.0)[0], False)
+
         # Valid browser pairs and can list sessions directly from broker even with 0 agents
         b1 = FakeBrowser(self.port, self.secret, "browser-1", "Profile 1")
         paired = await b1.connect()
@@ -252,9 +269,14 @@ class BrokerAndMcpIntegrationTest(unittest.IsolatedAsyncioTestCase):
             # Attach conv-A to Browser 1 tab 42
             await b1.attach("conv-A", 42)
 
-            # Missing scope token fails closed
+            # Missing scope token fails closed on browser actions, and redacts browsers on bridge_status
             missing = await asyncio.to_thread(server.call_tool, "bridge_current_url", {})
             self.assertTrue(missing.get("isError"))
+            unverified_status = json.loads(
+                (await asyncio.to_thread(server.call_tool, "bridge_status", {}))["content"][0]["text"]
+            )
+            self.assertFalse(unverified_status["bridge"]["scopeVerified"])
+            self.assertNotIn("browsers", unverified_status["bridge"])
 
             # Run real PreToolUse hook -> MCP call for conv-A
             hook_out = scope_bind.process_hook_payload(
@@ -267,7 +289,7 @@ class BrokerAndMcpIntegrationTest(unittest.IsolatedAsyncioTestCase):
             tok = hook_out["overwrite"]["_agy_scope"]
             res = await asyncio.to_thread(server.call_tool, "bridge_current_url", {"_agy_scope": tok})
             self.assertFalse(res.get("isError", False))
-            body = json.loads(res["content"][0]["text"])
+            body = _unwrap_framed_json(res["content"][0]["text"])
             self.assertTrue(body["ok"])
             self.assertEqual(body["data"], {"browser": "browser-1", "tabId": 42})
 
@@ -314,6 +336,8 @@ class BrokerAndMcpIntegrationTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertFalse(shot.get("isError", False))
             self.assertEqual(len(shot["content"]), 2)
+            shot_meta = _unwrap_framed_json(shot["content"][0]["text"])
+            self.assertTrue(shot_meta["ok"])
             self.assertEqual(shot["content"][1]["type"], "image")
             self.assertEqual(shot["content"][1]["mimeType"], "image/png")
             self.assertEqual(base64.b64decode(shot["content"][1]["data"]), png_bytes)

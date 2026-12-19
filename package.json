@@ -1,6 +1,6 @@
 {
   "name": "agy-connector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Chrome browser extension and native agy CLI plugin for explicit, session-scoped browser control in your signed-in Chrome profile.",

@@ -13,6 +13,7 @@
       <span id="status" class="status-text">Initializing…</span>
     </div>
     <div class="topbar-actions">
+      <button id="pauseBtn" class="icon-btn" type="button" title="Pause all browser actions" aria-label="Pause" aria-pressed="false">⏸</button>
       <button id="refreshBtn" class="icon-btn" type="button" title="Refresh conversations and tabs" aria-label="Refresh">↻</button>
       <button id="settingsBtn" class="icon-btn" type="button" title="Settings &amp; pairing" aria-label="Settings">⚙</button>
     </div>
@@ -56,6 +57,10 @@
         <label class="toggle">
           <input id="showOverlayInput" type="checkbox">
           <span>Show subtle border overlay while agy acts on a tab</span>
+        </label>
+        <label class="toggle">
+          <input id="sameOriginOnlyCheckbox" type="checkbox">
+          <span>Lock navigation to attached site origins (blocks cross-origin <code>bridge_open</code> &amp; <code>new_tab</code>)</span>
         </label>
         <label class="toggle">
           <input id="trustedInputCheckbox" type="checkbox">

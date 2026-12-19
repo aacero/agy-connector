@@ -44,10 +44,14 @@ class WebSocketClosed(WebSocketError):
 
 
 def _xor_mask(data: bytes, mask: bytes) -> bytes:
-    if not data:
+    """Fast pure-stdlib RFC 6455 frame masking using big-int XOR (avoids per-byte Python loops)."""
+    n = len(data)
+    if not n:
         return b""
-    m = mask * ((len(data) // 4) + 1)
-    return bytes(a ^ b for a, b in zip(data, m))
+    full_mask = (mask * ((n // 4) + 1))[:n]
+    return (
+        int.from_bytes(data, "big") ^ int.from_bytes(full_mask, "big")
+    ).to_bytes(n, "big")
 
 
 def _compute_accept(key: str) -> str:

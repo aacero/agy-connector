@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import deque
 from dataclasses import dataclass, field
 import hmac
 import ipaddress
@@ -39,10 +40,82 @@ MAX_TEXT_CHARS = 2_000_000
 MAX_BINDINGS_PER_BROWSER = 256
 MAX_TABS_PER_BINDING = 64
 MAX_PENDING_QUERIES_PER_BROWSER = 4
+MAX_UNAUTHENTICATED_CONNS = 32
 QUERY_TIMEOUT_SECONDS = 15.0
 ACTION_TIMEOUT_MAX = 120.0
 CLIENT_ID_RE = scope_token.CLIENT_ID_RE
 EXTENSION_ORIGIN_RE = re.compile(r"^chrome-extension://[a-p]{32}$")
+
+
+@dataclass
+class _AuthRateRecord:
+    failures: deque[float]
+    blocked_until: float = 0.0
+    last_touch: float = 0.0
+    lockout_count: int = 0
+
+
+class AuthRateLimiter:
+    """Bounded sliding-window auth failure limiter for the local WebSocket broker."""
+
+    def __init__(
+        self,
+        max_failures: int = 10,
+        window_seconds: float = 60.0,
+        lockout_seconds: float = 30.0,
+        max_lockout_seconds: float = 300.0,
+        max_keys: int = 256,
+    ) -> None:
+        self.max_failures = max_failures
+        self.window_seconds = window_seconds
+        self.lockout_seconds = lockout_seconds
+        self.max_lockout_seconds = max_lockout_seconds
+        self.max_keys = max_keys
+        self._records: dict[str, _AuthRateRecord] = {}
+
+    def _evict_if_needed(self, now: float) -> None:
+        if len(self._records) < self.max_keys:
+            return
+        expired = [
+            k
+            for k, r in self._records.items()
+            if r.blocked_until <= now and (not r.failures or r.failures[-1] < now - self.window_seconds)
+        ]
+        for k in expired:
+            self._records.pop(k, None)
+        if len(self._records) >= self.max_keys:
+            oldest = sorted(self._records.items(), key=lambda kv: kv[1].last_touch)
+            for k, _ in oldest[: max(1, len(self._records) - self.max_keys + 1)]:
+                self._records.pop(k, None)
+
+    def is_blocked(self, key: str, now: Optional[float] = None) -> tuple[bool, float]:
+        t = time.monotonic() if now is None else now
+        rec = self._records.get(key)
+        if not rec or rec.blocked_until <= t:
+            return False, 0.0
+        return True, rec.blocked_until - t
+
+    def record_failure(self, key: str, now: Optional[float] = None) -> float:
+        t = time.monotonic() if now is None else now
+        if key not in self._records:
+            self._evict_if_needed(t)
+            self._records[key] = _AuthRateRecord(deque(), 0.0, t)
+        rec = self._records[key]
+        rec.last_touch = t
+        cutoff = t - self.window_seconds
+        while rec.failures and rec.failures[0] < cutoff:
+            rec.failures.popleft()
+        rec.failures.append(t)
+        if len(rec.failures) >= self.max_failures:
+            duration = min(self.max_lockout_seconds, self.lockout_seconds * (2 ** rec.lockout_count))
+            rec.lockout_count += 1
+            rec.blocked_until = t + duration
+            rec.failures.clear()
+            return duration
+        return 0.0
+
+    def record_success(self, key: str) -> None:
+        self._records.pop(key, None)
 
 
 def require_loopback_host(host: str) -> str:
@@ -278,6 +351,8 @@ class ConnectorBroker:
         self.preferred_browsers: dict[str, str] = {}
         self.pending_actions: dict[str, PendingAction] = {}
         self.pending_queries: dict[str, PendingQuery] = {}
+        self._auth_limiter = AuthRateLimiter()
+        self._unauth_sem = asyncio.Semaphore(MAX_UNAUTHENTICATED_CONNS)
         self._server: Optional[asyncio.AbstractServer] = None
 
         self._load_state()
@@ -393,72 +468,92 @@ class ConnectorBroker:
     # -- connection & mutual HMAC handshake ----------------------------------
 
     async def _handle_connection(self, conn: ws_proto.WebSocketConnection) -> None:
+        peer_info = conn.writer.get_extra_info("peername")
+        peer_key = str(peer_info[0]) if isinstance(peer_info, tuple) and peer_info else "local"
+        blocked, retry_after = self._auth_limiter.is_blocked(peer_key)
+        if blocked:
+            await self._deny(conn, f"too many failed pairing attempts; retry in {int(retry_after) + 1}s")
+            return
+        if self._unauth_sem.locked():
+            await self._deny(conn, "too many pending connections")
+            return
+
         nonce = secrets.token_hex(24)
-        try:
-            await conn.send_text(
-                json.dumps(
-                    {
-                        "type": "challenge",
-                        "nonce": nonce,
-                        "protocol": PROTOCOL_VERSION,
-                        "brokerVersion": BROKER_VERSION,
-                    }
+        async with self._unauth_sem:
+            try:
+                await conn.send_text(
+                    json.dumps(
+                        {
+                            "type": "challenge",
+                            "nonce": nonce,
+                            "protocol": PROTOCOL_VERSION,
+                            "brokerVersion": BROKER_VERSION,
+                        }
+                    )
                 )
-            )
-            raw = await conn.recv_text(timeout=10.0)
-        except Exception:
-            return
-
-        if len(raw) > MAX_TEXT_CHARS:
-            return
-        try:
-            hello = json.loads(raw)
-        except ValueError:
-            return
-        if not isinstance(hello, dict) or hello.get("type") != "hello":
-            return
-
-        role = str(hello.get("role") or "")
-        if role not in {"browser", "agent"}:
-            await self._deny(conn, "invalid client role")
-            return
-
-        # Enforce origin/role separation: browsers must arrive from chrome-extension:// (unless
-        # explicitly allowed in unit tests); agents must NOT carry a browser Origin header.
-        if role == "browser":
-            if not self.allow_non_extension_origin and not EXTENSION_ORIGIN_RE.fullmatch(conn.origin):
-                await self._deny(conn, "browser role requires a chrome-extension origin")
-                return
-        else:
-            if conn.origin:
-                await self._deny(conn, "agent role cannot supply a browser Origin")
+                raw = await conn.recv_text(timeout=10.0)
+            except Exception:
                 return
 
-        if hello.get("protocol") != PROTOCOL_VERSION:
-            await self._deny(conn, f"protocol version {PROTOCOL_VERSION} is required")
-            return
+            if len(raw) > MAX_TEXT_CHARS:
+                return
+            try:
+                hello = json.loads(raw)
+            except ValueError:
+                self._auth_limiter.record_failure(peer_key)
+                return
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                self._auth_limiter.record_failure(peer_key)
+                return
 
-        peer_nonce = str(hello.get("nonce") or "")
-        if not (16 <= len(peer_nonce) <= 512) or not CLIENT_ID_RE.fullmatch(peer_nonce):
-            await self._deny(conn, "invalid client nonce")
-            return
+            role = str(hello.get("role") or "")
+            if role not in {"browser", "agent"}:
+                self._auth_limiter.record_failure(peer_key)
+                await self._deny(conn, "invalid client role")
+                return
 
-        try:
+            # Enforce origin/role separation: browsers must arrive from chrome-extension:// (unless
+            # explicitly allowed in unit tests); agents must NOT carry a browser Origin header.
             if role == "browser":
-                peer_id = clean_id(hello.get("browserId"), "browserId")
+                if not self.allow_non_extension_origin and not EXTENSION_ORIGIN_RE.fullmatch(conn.origin):
+                    self._auth_limiter.record_failure(peer_key)
+                    await self._deny(conn, "browser role requires a chrome-extension origin")
+                    return
             else:
-                peer_id = clean_id(hello.get("agentId"), "agentId")
-        except ValueError as exc:
-            await self._deny(conn, str(exc))
-            return
+                if conn.origin:
+                    self._auth_limiter.record_failure(peer_key)
+                    await self._deny(conn, "agent role cannot supply a browser Origin")
+                    return
 
-        proof = str(hello.get("proof") or "")
-        expected_proof = scope_token.hmac_hex(self.secret, f"{role}:{peer_id}:{nonce}")
-        if not hmac.compare_digest(proof, expected_proof):
-            await self._deny(conn, "pairing code mismatch")
-            return
+            if hello.get("protocol") != PROTOCOL_VERSION:
+                await self._deny(conn, f"protocol version {PROTOCOL_VERSION} is required")
+                return
 
-        broker_proof = scope_token.hmac_hex(self.secret, f"broker:{role}:{peer_id}:{peer_nonce}")
+            peer_nonce = str(hello.get("nonce") or "")
+            if not (16 <= len(peer_nonce) <= 512) or not CLIENT_ID_RE.fullmatch(peer_nonce):
+                self._auth_limiter.record_failure(peer_key)
+                await self._deny(conn, "invalid client nonce")
+                return
+
+            try:
+                if role == "browser":
+                    peer_id = clean_id(hello.get("browserId"), "browserId")
+                else:
+                    peer_id = clean_id(hello.get("agentId"), "agentId")
+            except ValueError as exc:
+                self._auth_limiter.record_failure(peer_key)
+                await self._deny(conn, str(exc))
+                return
+
+            proof = str(hello.get("proof") or "")
+            expected_proof = scope_token.hmac_hex(self.secret, f"{role}:{peer_id}:{nonce}")
+            if not hmac.compare_digest(proof, expected_proof):
+                self._auth_limiter.record_failure(peer_key)
+                await self._deny(conn, "pairing code mismatch")
+                return
+
+            self._auth_limiter.record_success(peer_key)
+            broker_proof = scope_token.hmac_hex(self.secret, f"broker:{role}:{peer_id}:{peer_nonce}")
 
         if role == "browser":
             browser_name = str(hello.get("browserName") or "Chrome").strip()[:120] or "Chrome"

@@ -29,11 +29,11 @@ Chrome MV3 extension (extension/)
 ## Key properties
 
 - **Zero external runtime dependencies**: pure Python 3.10+ stdlib (RFC 6455 WebSocket server/client, MCP JSON-RPC 2.0 stdio server, SQLite read-only session reader) + vanilla ES-module Chrome MV3 extension.
-- **Exact `conversationId` isolation**: a `PreToolUse` hook intercepts every `agy-connector` MCP tool call (both eager `mcp_agy-connector_*` and lazy `call_mcp_tool`), mints a single-use, time-bounded HMAC-SHA256 token tied to `(conversationId, toolName)`, and injects it via `overwrite`. The MCP server fails closed if the token is missing, forged, expired, or replayed.
+- **Exact `conversationId` isolation**: a `PreToolUse` hook intercepts every `agy-connector` MCP tool call (both eager `mcp_agy-connector_*` and lazy `call_mcp_tool`), mints a single-use, time-bounded HMAC-SHA256 token tied to `(conversationId, toolName)` using a dedicated local-only `scopeSecret` (separate from Chrome's pairing code), and injects it via `overwrite`. The MCP server fails closed if the token is missing, forged, expired, or replayed.
 - **Works with `agy --sandbox`**: browser actions go through MCP rather than `run_command`.
-- **Native screenshot vision**: `bridge_screenshot` returns an MCP `image` content block alongside metadata so `agy` can inspect screenshots directly.
-- **Explicit tab boundary**: a tab is invisible and unreachable until you attach it to a specific `agy` conversation in the Chrome side panel. Concurrent `agy` terminals stay isolated, each with its own attached tabs.
-- **Local-only security**: loopback-only broker (`127.0.0.1:8769`), `chrome-extension://` Origin enforcement, mutual HMAC pairing (pairing code never sent over the wire), sensitive input & URL credential redaction, and `chrome.debugger` off by default.
+- **Fail-closed redacted screenshots**: `bridge_screenshot` masks password/payment/OTP inputs and embedded frames (`iframe`/`embed`/`object`) onto an `OffscreenCanvas` before returning a native MCP `image/png` block, failing closed if redaction geometry cannot be verified.
+- **Explicit session-only tab boundary**: a tab is invisible and unreachable until you attach it to a specific `agy` conversation in the Chrome side panel. Bindings live in `chrome.storage.session` only (automatically cleared on browser restart to prevent `tabId` reuse collisions), and concurrent `agy` terminals stay isolated.
+- **Defense-in-depth local security**: loopback-only broker (`127.0.0.1:8769`) with auth rate-limiting, `chrome-extension://` Origin enforcement, mutual HMAC pairing (pairing code never sent over the wire), nonce-delimited untrusted-content framing on browser outputs, password-manager domain blocklist, sensitive-field action blocking, one-click Pause/Kill switch + 30 actions/min circuit breaker, optional same-origin navigation lock, and `chrome.debugger` off by default.
 
 ## Quick start (Linux / macOS)
 

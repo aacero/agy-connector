@@ -55,9 +55,11 @@ def _match_eager_tool(tool_name: str) -> Optional[str]:
     return None
 
 
+OUR_LAZY_SERVERS = frozenset({"agy-connector", "agy-connector_chrome"})
+
+
 def _is_our_lazy_server(server_name: str) -> bool:
-    s = server_name.strip().lower()
-    return s == "agy-connector" or s.startswith("agy-connector_") or s.endswith("_agy-connector")
+    return server_name.strip().lower() in OUR_LAZY_SERVERS
 
 
 def process_hook_payload(payload: dict[str, Any], *, root: Optional[str | Path] = None) -> dict[str, Any]:
@@ -78,7 +80,7 @@ def process_hook_payload(payload: dict[str, Any], *, root: Optional[str | Path] 
     if eager_tool is not None:
         if not conv_id:
             return {"decision": "deny", "reason": "Agy Connector hook did not receive a conversationId."}
-        secret = scope_token.load_or_create_secret(root)
+        secret = scope_token.load_or_create_scope_secret(root)
         token = scope_token.mint_scope_token(secret, conv_id, eager_tool)
         return {
             "decision": "allow",
@@ -93,7 +95,7 @@ def process_hook_payload(payload: dict[str, Any], *, root: Optional[str | Path] 
             return {"decision": "allow"}
         if not conv_id:
             return {"decision": "deny", "reason": "Agy Connector hook did not receive a conversationId."}
-        secret = scope_token.load_or_create_secret(root)
+        secret = scope_token.load_or_create_scope_secret(root)
         token = scope_token.mint_scope_token(secret, conv_id, inner_tool)
 
         args_key = "Arguments" if "Arguments" in call_args else ("arguments" if "arguments" in call_args else "Arguments")
@@ -125,10 +127,10 @@ def main() -> int:
     try:
         payload = json.loads(raw)
     except ValueError:
-        print(json.dumps({"decision": "allow"}))
+        print(json.dumps({"decision": "deny", "reason": "Agy Connector hook received malformed JSON payload."}))
         return 0
     if not isinstance(payload, dict):
-        print(json.dumps({"decision": "allow"}))
+        print(json.dumps({"decision": "deny", "reason": "Agy Connector hook received non-object payload."}))
         return 0
 
     result = process_hook_payload(payload, root=os.environ.get("AGY_CONNECTOR_HOME"))

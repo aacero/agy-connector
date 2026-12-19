@@ -5,6 +5,7 @@
 
 import {
   ACTION,
+  DEFAULT_BLOCKED_DOMAINS,
   DEFAULT_BRIDGE_URL,
   DEFAULT_PROFILE_ID,
   DEFAULT_SETTINGS,
@@ -19,6 +20,7 @@ import {
 import {
   buildSnapshot,
   clickRef,
+  collectRedactionGeometry,
   dragRefs,
   findText,
   focusRef,
@@ -57,14 +59,108 @@ let sessionGen = 0;
 let desiredName = "Chrome";
 let bindingTransaction = Promise.resolve();
 let authorizationGen = 0;
+let paused = false;
 
 const MAX_QUEUED = 32;
 const MAX_WAIT_MS = 15_000;
+const MAX_MUTATING_ACTIONS_PER_MIN = 30;
 const MAX_UNPAIRED_PENDING_FRAMES = 8;
 const MAX_UNPAIRED_PENDING_CHARS = 2_500_000;
 const MAX_PAIRED_PENDING_FRAMES = 32;
 const MAX_PAIRED_PENDING_CHARS = 8_000_000;
 const SESSION_QUERY_TIMEOUT_MS = 15_000;
+
+const MUTATING_ACTIONS = new Set([
+  ACTION.NAVIGATE,
+  ACTION.CLICK,
+  ACTION.TYPE,
+  ACTION.KEY,
+  ACTION.HOVER,
+  ACTION.SELECT_OPTION,
+  ACTION.DRAG,
+  ACTION.BACK,
+  ACTION.FORWARD,
+  ACTION.RELOAD,
+  ACTION.NEW_TAB,
+  ACTION.SWITCH_TAB,
+  ACTION.CLOSE_TAB,
+]);
+
+export class ActionRateLimiter {
+  constructor(maxPerMinute = MAX_MUTATING_ACTIONS_PER_MIN) {
+    this.maxPerMinute = maxPerMinute;
+    this.buckets = new Map();
+  }
+
+  allow(key, nowMs = Date.now()) {
+    const list = this.buckets.get(key) || [];
+    const cutoff = nowMs - 60_000;
+    const recent = list.filter((ts) => ts >= cutoff);
+    if (recent.length >= this.maxPerMinute) {
+      this.buckets.set(key, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    this.buckets.set(key, recent);
+    return true;
+  }
+
+  reset(key = null) {
+    if (key) this.buckets.delete(key);
+    else this.buckets.clear();
+  }
+}
+
+const actionRateLimiter = new ActionRateLimiter(MAX_MUTATING_ACTIONS_PER_MIN);
+
+export function isExtensionSender(sender, extId = chrome?.runtime?.id, extBaseUrl = chrome?.runtime?.getURL?.("")) {
+  if (!sender || !extId || !extBaseUrl) return false;
+  return sender.id === extId && typeof sender.url === "string" && sender.url.startsWith(extBaseUrl);
+}
+
+export function publicSettings(settings) {
+  const full = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  return {
+    ...full,
+    hasPairingCode: Boolean(String(full.pairingCode || "").trim()),
+    pairingCode: "",
+  };
+}
+
+function updateActionBadge() {
+  if (typeof chrome === "undefined" || !chrome.action?.setBadgeText) return;
+  if (paused) {
+    chrome.action.setBadgeText({ text: "OFF" }).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({ color: "#b91c1c" }).catch(() => {});
+  } else if (paired) {
+    chrome.action.setBadgeText({ text: "ON" }).catch(() => {});
+    chrome.action.setBadgeBackgroundColor({ color: "#059669" }).catch(() => {});
+  } else {
+    chrome.action.setBadgeText({ text: "" }).catch(() => {});
+  }
+}
+
+async function setPaused(nextPaused, reason = "") {
+  const next = Boolean(nextPaused);
+  paused = next;
+  authorizationGen++;
+  if (typeof chrome !== "undefined" && chrome.storage?.local) {
+    await chrome.storage.local.set({ [STORE.PAUSED]: paused });
+  }
+  if (paused) {
+    try { await cdp.detachAll(); } catch (_) {}
+  } else {
+    actionRateLimiter.reset();
+  }
+  updateActionBadge();
+  broadcast({ cmd: "pausedChanged", paused, reason });
+}
+
+function bindingsArea() {
+  // Store tab bindings ONLY in chrome.storage.session so raw integer tabIds
+  // never survive browser restarts and collide with unrelated restored tabs.
+  return (typeof chrome !== "undefined" && chrome.storage && chrome.storage.session) || null;
+}
 
 const activationGeneration = new Map();
 let activeTabEventGeneration = 0;
@@ -106,7 +202,9 @@ async function getIdentity() {
 }
 
 async function loadBindings() {
-  const stored = (await chrome.storage.local.get(STORE.BINDINGS))[STORE.BINDINGS];
+  const area = bindingsArea();
+  if (!area) return {};
+  const stored = (await area.get(STORE.BINDINGS))[STORE.BINDINGS];
   return normalizeRegistry(stored);
 }
 
@@ -126,7 +224,8 @@ async function storeBindings(registry, sync = true, previous = null, shouldCommi
   if (shouldCommit && !shouldCommit()) return before || normalized;
   if (before !== null && sameRegistry(before, normalized)) return normalized;
   if (shouldCommit && !shouldCommit()) return before || normalized;
-  await chrome.storage.local.set({ [STORE.BINDINGS]: normalized });
+  const area = bindingsArea();
+  if (area) await area.set({ [STORE.BINDINGS]: normalized });
   if (sync && paired) {
     if (before === null) {
       sendHost({ type: OUT.BINDING_SYNC, bindings: bindingList(normalized) });
@@ -298,6 +397,7 @@ function invalidateSession(sock = null) {
   brokerState = { protocol: PROTOCOL_VERSION, browsers: [], agentProfiles: [], bindings: [] };
   if (sock) sock._paired = false;
   failSessionQueries("the Connector link was reset");
+  updateActionBadge();
 }
 
 function clearSocketKeepalive() {
@@ -554,6 +654,7 @@ async function onHostMessage(msg, sock) {
       }
       paired = true;
       sock._paired = true;
+      updateActionBadge();
       if (msg.brokerState && typeof msg.brokerState === "object") brokerState = msg.brokerState;
       const cur = (await chrome.storage.local.get(STORE.PAIRING))[STORE.PAIRING] || {};
       if (!alive()) return;
@@ -663,11 +764,15 @@ export function urlControlReason(rawUrl) {
   if (!["http:", "https:"].includes(protocol)) {
     return `Pages using the ${protocol.replace(/:$/, "")} scheme cannot be controlled.`;
   }
-  const hostname = url.hostname.toLowerCase();
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
   const pathname = url.pathname.toLowerCase();
-  if (hostname === "chromewebstore.google.com" ||
-      (hostname === "chrome.google.com" && (pathname === "/webstore" || pathname.startsWith("/webstore/")))) {
+  if (hostname === "chrome.google.com" && (pathname === "/webstore" || pathname.startsWith("/webstore/"))) {
     return "Chrome Web Store pages cannot be controlled by extensions.";
+  }
+  for (const domain of DEFAULT_BLOCKED_DOMAINS) {
+    if (hostname === domain || hostname.endsWith(`.${domain}`)) {
+      return `Sensitive site '${hostname}' is blocked by Agy Connector security policy.`;
+    }
   }
   return null;
 }
@@ -872,8 +977,108 @@ export function boundedWaitMs(value) {
   return requested;
 }
 
+async function captureRedactedScreenshot(tabId, windowId, sock, epoch) {
+  requireActionAuthorized(sock, epoch);
+  const before = await inPage(tabId, collectRedactionGeometry, []);
+  if (!before || !Array.isArray(before.rects) ||
+      ![before.pageX, before.pageY, before.width, before.height, before.innerWidth, before.innerHeight, before.dpr].every(Number.isFinite) ||
+      before.width <= 0 || before.height <= 0 || before.dpr <= 0) {
+    throw new Error("could not verify screenshot redaction geometry; failing closed");
+  }
+  requireActionAuthorized(sock, epoch);
+  const capGen = activationGeneration.get(windowId) || 0;
+  const rawDataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+  await new Promise((r) => setTimeout(r, 0));
+  const [activeAfter] = await chrome.tabs.query({ active: true, windowId });
+  await new Promise((r) => setTimeout(r, 0));
+  if (!activeAfter || activeAfter.id !== tabId ||
+      (activationGeneration.get(windowId) || 0) !== capGen) {
+    throw new Error("the active tab changed during the screenshot; captured data was discarded");
+  }
+  requireActionAuthorized(sock, epoch);
+  const after = await inPage(tabId, collectRedactionGeometry, []);
+  if (!after || JSON.stringify(before) !== JSON.stringify(after)) {
+    throw new Error("page geometry changed during screenshot redaction; captured data was discarded");
+  }
+
+  if (before.rects.length === 0) {
+    return { dataUrl: rawDataUrl, redacted: false, redactedRegions: 0 };
+  }
+
+  const prefix = "data:image/png;base64,";
+  if (typeof rawDataUrl !== "string" || !rawDataUrl.startsWith(prefix)) {
+    throw new Error("unexpected screenshot format");
+  }
+  const rawBin = atob(rawDataUrl.slice(prefix.length));
+  const rawBytes = new Uint8Array(rawBin.length);
+  for (let i = 0; i < rawBin.length; i++) rawBytes[i] = rawBin.charCodeAt(i);
+  const bitmap = await createImageBitmap(new Blob([rawBytes], { type: "image/png" }));
+  try {
+    const scale = before.dpr;
+    if (Math.abs(bitmap.width - before.innerWidth * scale) > Math.max(2, scale * 2) ||
+        Math.abs(bitmap.height - before.innerHeight * scale) > Math.max(2, scale * 2)) {
+      throw new Error("screenshot dimensions do not match verified viewport");
+    }
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const ctx = canvas.getContext("2d", { alpha: false });
+    ctx.drawImage(bitmap, 0, 0);
+    ctx.fillStyle = "#0f172a";
+    for (const { left, top, right, bottom } of before.rects) {
+      const px = Math.max(0, Math.floor(left * scale) - 2);
+      const py = Math.max(0, Math.floor(top * scale) - 2);
+      const pw = Math.min(bitmap.width - px, Math.ceil(right * scale) + 2 - px);
+      const ph = Math.min(bitmap.height - py, Math.ceil(bottom * scale) + 2 - py);
+      if (pw > 0 && ph > 0) ctx.fillRect(px, py, pw, ph);
+    }
+    const blob = await canvas.convertToBlob({ type: "image/png" });
+    const outBytes = new Uint8Array(await blob.arrayBuffer());
+    let binary = "";
+    for (let offset = 0; offset < outBytes.length; offset += 8192) {
+      binary += String.fromCharCode(...outBytes.subarray(offset, offset + 8192));
+    }
+    return {
+      dataUrl: prefix + btoa(binary),
+      redacted: true,
+      redactedRegions: before.rects.length,
+    };
+  } finally {
+    bitmap.close();
+  }
+}
+
+async function isSameOriginAllowed(scope, targetUrl) {
+  if (String(targetUrl || "").toLowerCase() === "about:blank") return true;
+  let targetOrigin;
+  try {
+    targetOrigin = new URL(targetUrl).origin;
+  } catch (_) {
+    return false;
+  }
+  const scoped = await getScopeTabs(scope);
+  const origins = new Set();
+  for (const t of scoped.tabs) {
+    const u = effectiveTabUrl(t);
+    if (!u || u.toLowerCase() === "about:blank") continue;
+    try {
+      origins.add(new URL(u).origin);
+    } catch (_) {}
+  }
+  // If only blank tab(s) are attached, allow the initial navigation to establish the first origin.
+  if (origins.size === 0) return true;
+  return origins.has(targetOrigin);
+}
+
 async function handleAction(msg, sock, epoch) {
   const a = msg.action || {};
+  if (paused) {
+    sessionSocketSend(sock, epoch.session, {
+      type: OUT.ACTION_RESULT,
+      id: msg.id,
+      ok: false,
+      error: "Agy Connector is paused; resume in the Chrome side panel to allow browser actions.",
+    });
+    return;
+  }
   const pageIndependent = new Set([
     ACTION.NEW_TAB,
     ACTION.LIST_TABS,
@@ -899,7 +1104,24 @@ async function handleAction(msg, sock, epoch) {
     return;
   }
 
-  const settings = pageIndependent ? { trustedInput: false, showOverlay: false } : await getSettings();
+  if (MUTATING_ACTIONS.has(a.kind)) {
+    const limiterKey = scopeKey(msg.scope.profileId, msg.scope.sessionId);
+    if (!actionRateLimiter.allow(limiterKey)) {
+      await setPaused(true, `Circuit breaker tripped: exceeded ${MAX_MUTATING_ACTIONS_PER_MIN} actions/min`);
+      sessionSocketSend(sock, epoch.session, {
+        type: OUT.ACTION_RESULT,
+        id: msg.id,
+        ok: false,
+        error: "Rate limit exceeded (30 actions/min); Agy Connector auto-paused to prevent a runaway loop.",
+      });
+      return;
+    }
+  }
+
+  const fullSettings = await getSettings();
+  const settings = pageIndependent
+    ? { trustedInput: false, showOverlay: false, sameOriginOnly: !!fullSettings.sameOriginOnly }
+    : fullSettings;
   requireActionAuthorized(sock, epoch);
   const useCdp = !!settings.trustedInput && await cdp.hasDebugger();
   const overlay = async (on) => {
@@ -918,6 +1140,10 @@ async function handleAction(msg, sock, epoch) {
         if (!/^https?:\/\//i.test(u)) { data = { ok: false, error: "only http/https URLs are allowed" }; break; }
         const policyError = urlControlReason(u);
         if (policyError) { data = { ok: false, error: policyError }; break; }
+        if (settings.sameOriginOnly && !(await isSameOriginAllowed(msg.scope, u))) {
+          data = { ok: false, error: "blocked: cross-origin navigation is disabled (Same-origin lock is enabled in Settings)" };
+          break;
+        }
         const accessError = await siteAccessReason(u);
         if (accessError) { data = { ok: false, error: accessError }; break; }
         if (useCdp) {
@@ -930,7 +1156,12 @@ async function handleAction(msg, sock, epoch) {
         const loaded = await loadedP;
         const t = await chrome.tabs.get(tab.id).catch(() => null);
         const finalUrl = (t && (t.pendingUrl || t.url)) || u;
-        if (!loaded && t && t.url === fromUrl && t.status === "complete") {
+        const finalPolicyErr = urlControlReason(finalUrl);
+        if (finalPolicyErr) {
+          await mutateBindings((cur) => removeTabEverywhere(cur, tab.id));
+          try { await cdp.detach(tab.id); } catch (_) {}
+          data = { ok: false, error: `navigation landed on blocked page (${finalPolicyErr}); tab detached` };
+        } else if (!loaded && t && t.url === fromUrl && t.status === "complete") {
           data = { ok: false, error: "navigation did not start (still on the previous page)" };
         } else {
           data = { url: sanitizeUrl(finalUrl), title: t && t.title, loaded };
@@ -995,18 +1226,9 @@ async function handleAction(msg, sock, epoch) {
             (activationGeneration.get(tab.windowId) || 0) !== beforeGen) {
           throw new Error("the attached tab could not be made active for the screenshot");
         }
-        requireActionAuthorized(sock, epoch);
-        const capGen = activationGeneration.get(tab.windowId) || 0;
-        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
-        await new Promise((r) => setTimeout(r, 0));
-        const [activeAfter] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
-        await new Promise((r) => setTimeout(r, 0));
-        if (!activeAfter || activeAfter.id !== tab.id ||
-            (activationGeneration.get(tab.windowId) || 0) !== capGen) {
-          throw new Error("the active tab changed during the screenshot; captured data was discarded");
-        }
-        requireActionAuthorized(sock, epoch);
-        data = { dataUrl };
+        // Hide overlay during capture so it does not taint the screenshot
+        await overlay(false);
+        data = await captureRedactedScreenshot(tab.id, tab.windowId, sock, epoch);
         break;
       }
 
@@ -1043,7 +1265,7 @@ async function handleAction(msg, sock, epoch) {
         }
         if (useCdp) {
           requireActionAuthorized(sock, epoch);
-          const f = a.ref == null ? { ok: true } : await inPage(tab.id, focusRef, [a.ref]);
+          const f = await inPage(tab.id, focusRef, [a.ref ?? null, false]);
           requireActionAuthorized(sock, epoch);
           if (!f || f.ok !== true) { data = f || { ok: false, error: "could not focus ref: " + a.ref }; break; }
           data = await cdp.key(tab.id, a.key, () => requireActionAuthorized(sock, epoch));
@@ -1074,7 +1296,15 @@ async function handleAction(msg, sock, epoch) {
         await chrome.tabs.goBack(tab.id);
         const loaded = await p;
         const t = await chrome.tabs.get(tab.id).catch(() => null);
-        data = { url: sanitizeUrl(t && t.url), title: t && t.title, loaded };
+        const finalUrl = (t && (t.pendingUrl || t.url)) || "";
+        const finalPolicyErr = finalUrl ? urlControlReason(finalUrl) : null;
+        if (finalPolicyErr) {
+          await mutateBindings((cur) => removeTabEverywhere(cur, tab.id));
+          try { await cdp.detach(tab.id); } catch (_) {}
+          data = { ok: false, error: `history navigation landed on blocked page (${finalPolicyErr}); tab detached` };
+        } else {
+          data = { url: sanitizeUrl(finalUrl), title: t && t.title, loaded };
+        }
         break;
       }
 
@@ -1084,7 +1314,15 @@ async function handleAction(msg, sock, epoch) {
         await chrome.tabs.goForward(tab.id);
         const loaded = await p;
         const t = await chrome.tabs.get(tab.id).catch(() => null);
-        data = { url: sanitizeUrl(t && t.url), title: t && t.title, loaded };
+        const finalUrl = (t && (t.pendingUrl || t.url)) || "";
+        const finalPolicyErr = finalUrl ? urlControlReason(finalUrl) : null;
+        if (finalPolicyErr) {
+          await mutateBindings((cur) => removeTabEverywhere(cur, tab.id));
+          try { await cdp.detach(tab.id); } catch (_) {}
+          data = { ok: false, error: `history navigation landed on blocked page (${finalPolicyErr}); tab detached` };
+        } else {
+          data = { url: sanitizeUrl(finalUrl), title: t && t.title, loaded };
+        }
         break;
       }
 
@@ -1094,7 +1332,15 @@ async function handleAction(msg, sock, epoch) {
         await chrome.tabs.reload(tab.id);
         const loaded = await p;
         const t = await chrome.tabs.get(tab.id).catch(() => null);
-        data = { url: sanitizeUrl(t && t.url), title: t && t.title, loaded };
+        const finalUrl = (t && (t.pendingUrl || t.url)) || "";
+        const finalPolicyErr = finalUrl ? urlControlReason(finalUrl) : null;
+        if (finalPolicyErr) {
+          await mutateBindings((cur) => removeTabEverywhere(cur, tab.id));
+          try { await cdp.detach(tab.id); } catch (_) {}
+          data = { ok: false, error: `reload landed on blocked page (${finalPolicyErr}); tab detached` };
+        } else {
+          data = { url: sanitizeUrl(finalUrl), title: t && t.title, loaded };
+        }
         break;
       }
 
@@ -1106,6 +1352,10 @@ async function handleAction(msg, sock, epoch) {
         }
         const policyError = urlControlReason(nu);
         if (policyError) { data = { ok: false, error: policyError }; break; }
+        if (settings.sameOriginOnly && !(await isSameOriginAllowed(msg.scope, nu))) {
+          data = { ok: false, error: "blocked: opening a cross-origin tab is disabled (Same-origin lock is enabled in Settings)" };
+          break;
+        }
         const accessError = await siteAccessReason(nu);
         if (accessError) { data = { ok: false, error: accessError }; break; }
         requireActionAuthorized(sock, epoch);
@@ -1279,7 +1529,13 @@ if (typeof chrome !== "undefined" && chrome.alarms) {
 
 if (typeof chrome !== "undefined" && chrome.storage) {
   (async () => {
-    const saved = await chrome.storage.local.get(STORE.PAIRING);
+    chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+    chrome.storage.session?.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" }).catch(() => {});
+    // Purge any legacy local tab bindings from prior versions so tabIds cannot collide across restarts.
+    await chrome.storage.local.remove(STORE.BINDINGS).catch(() => {});
+    const saved = await chrome.storage.local.get([STORE.PAIRING, STORE.PAUSED]);
+    paused = Boolean(saved[STORE.PAUSED]);
+    updateActionBadge();
     if (saved[STORE.PAIRING]) {
       pairedIntent = true;
       await reconnect();
@@ -1297,8 +1553,16 @@ if (typeof chrome !== "undefined" && chrome.action && chrome.sidePanel) {
 }
 
 if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage) {
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
+      if (!isExtensionSender(sender)) {
+        sendResponse({ ok: false, error: "forbidden: messages must originate from Agy Connector extension pages" });
+        return;
+      }
+      if (!msg || typeof msg.cmd !== "string") {
+        sendResponse({ ok: false, error: "invalid command" });
+        return;
+      }
       switch (msg.cmd) {
         case "connect": {
           const cur = (await chrome.storage.local.get(STORE.PAIRING))[STORE.PAIRING] || {};
@@ -1331,18 +1595,26 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
 
         case "getState": {
           const st = await chrome.storage.local.get([
-            STORE.IDENTITY, STORE.PAIRING, STORE.SETTINGS, STORE.BINDINGS, STORE.SELECTED_SCOPE,
+            STORE.IDENTITY, STORE.PAIRING, STORE.SETTINGS, STORE.SELECTED_SCOPE, STORE.PAUSED,
           ]);
+          const bindings = await loadBindings();
           sendResponse({
             paired,
+            paused: typeof st[STORE.PAUSED] === "boolean" ? st[STORE.PAUSED] : paused,
             companionDetected,
             brokerState,
             identity: st[STORE.IDENTITY] || await getIdentity(),
             pairing: st[STORE.PAIRING] || null,
-            bindings: normalizeRegistry(st[STORE.BINDINGS]),
+            bindings,
             selectedScope: st[STORE.SELECTED_SCOPE] || null,
-            settings: { ...DEFAULT_SETTINGS, ...(st[STORE.SETTINGS] || {}) },
+            settings: publicSettings(st[STORE.SETTINGS]),
           });
+          break;
+        }
+
+        case "setPaused": {
+          await setPaused(Boolean(msg.paused), msg.paused ? "Paused by user" : "");
+          sendResponse({ ok: true, paused });
           break;
         }
 
@@ -1484,8 +1756,22 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
           if (Object.hasOwn(patch, "bridgeUrl")) {
             patch.bridgeUrl = normalizeLoopbackWsUrl(patch.bridgeUrl);
           }
+          const urlChanged = Object.hasOwn(patch, "bridgeUrl") && patch.bridgeUrl !== cur.bridgeUrl;
+          const incomingCode = Object.hasOwn(patch, "pairingCode") ? String(patch.pairingCode || "").trim() : "";
+          if (msg.clearPairingCode === true) {
+            patch.pairingCode = "";
+          } else if (incomingCode) {
+            patch.pairingCode = incomingCode;
+          } else if (urlChanged) {
+            // Never carry a pairing code across a broker URL change.
+            patch.pairingCode = "";
+          } else {
+            delete patch.pairingCode;
+          }
           const next = { ...cur, ...patch };
-          if (!!cur.trustedInput !== !!next.trustedInput) authorizationGen++;
+          if (!!cur.trustedInput !== !!next.trustedInput || !!cur.sameOriginOnly !== !!next.sameOriginOnly) {
+            authorizationGen++;
+          }
           await chrome.storage.local.set({ [STORE.SETTINGS]: next });
           if (cur.trustedInput && !next.trustedInput) {
             try { await cdp.detachAll(); } catch (_) {}
@@ -1494,9 +1780,9 @@ if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.onMessage)
             invalidateSession(ws);
             clearSocketKeepalive();
             if (ws) { try { ws.close(); } catch (_) {} ws = null; }
-            if (pairedIntent) scheduleReconnect();
+            if (pairedIntent && next.pairingCode) scheduleReconnect();
           }
-          sendResponse({ ok: true, settings: next });
+          sendResponse({ ok: true, settings: publicSettings(next) });
           break;
         }
 

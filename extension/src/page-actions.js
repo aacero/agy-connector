@@ -30,15 +30,21 @@ export function buildSnapshot(maxChars) {
       r.top < innerHeight && r.bottom > 0 && r.left < innerWidth && r.right > 0;
   };
 
-  const SENSITIVE_AC = [
-    "current-password", "new-password", "one-time-code",
-    "cc-number", "cc-csc", "cc-exp", "cc-exp-month", "cc-exp-year",
-  ];
+  const SENSITIVE_AC = /(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i;
+  const SENSITIVE_META = /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i;
   const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
     const t = (el.getAttribute("type") || "").toLowerCase();
     if (t === "password" || t === "hidden") return true;
-    const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
-    return SENSITIVE_AC.some((k) => ac.includes(k));
+    const ac = el.getAttribute("autocomplete") || "";
+    if (SENSITIVE_AC.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return SENSITIVE_META.test(meta);
   };
 
   const roleOf = (el) => {
@@ -160,11 +166,16 @@ export function buildSnapshot(maxChars) {
       const keep = inter || role !== "generic" || name.length >= 2;
       if (keep) {
         count++;
-        const ref = refFor(el);
+        const sensitive = isSensitive(el);
         let line = "  ".repeat(Math.min(depth, 12)) + role;
         if (name) line += ' "' + name.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
-        line += " [" + ref + "]";
-        const href = el.getAttribute && el.getAttribute("href");
+        if (sensitive) {
+          line += " (sensitive)";
+        } else {
+          const ref = refFor(el);
+          line += " [" + ref + "]";
+        }
+        const href = !sensitive && el.getAttribute && el.getAttribute("href");
         if (href) line += ' href="' + SU(href) + '"';
         lines.push(line);
         emitted = true;
@@ -197,6 +208,21 @@ export function buildSnapshot(maxChars) {
 }
 
 export function clickRef(ref) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -205,6 +231,7 @@ export function clickRef(ref) {
   const el = RR(ref);
   if (!el) return { ok: false, error: "ref not found: " + ref };
   if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot interact with sensitive password/payment/OTP field" };
   if (el.disabled) return { ok: false, error: "element is disabled: " + ref };
   el.scrollIntoView({ block: "center", inline: "center" });
   if (el.focus) el.focus();
@@ -213,6 +240,21 @@ export function clickRef(ref) {
 }
 
 export function typeRef(ref, text, submit) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -221,6 +263,7 @@ export function typeRef(ref, text, submit) {
   const el = RR(ref);
   if (!el) return { ok: false, error: "ref not found: " + ref };
   if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot type into sensitive password/payment/OTP field" };
   const tag = el.tagName;
   const NON_TEXT = ["button", "submit", "checkbox", "radio", "file", "image", "reset", "range", "color", "hidden"];
   const type = (el.getAttribute && (el.getAttribute("type") || "text").toLowerCase()) || "text";
@@ -275,6 +318,21 @@ export function scrollPage(ref, dy, to) {
 }
 
 export function hoverRef(ref) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -283,6 +341,7 @@ export function hoverRef(ref) {
   const el = RR(ref);
   if (!el) return { ok: false, error: "ref not found: " + ref };
   if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot hover sensitive password/payment/OTP field" };
   el.scrollIntoView({ block: "center" });
   const r = el.getBoundingClientRect();
   const x = r.left + r.width / 2;
@@ -294,6 +353,21 @@ export function hoverRef(ref) {
 }
 
 export function pressKey(key, ref) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -306,6 +380,9 @@ export function pressKey(key, ref) {
     if (!target.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
   } else {
     target = document.activeElement || document.body;
+  }
+  if (isSensitive(target)) {
+    return { ok: false, error: "blocked: cannot send keys to sensitive password/payment/OTP field" };
   }
   const parts = String(key).split("+");
   const k = parts.pop();
@@ -334,6 +411,18 @@ export function pressKey(key, ref) {
 }
 
 export function selectOption(ref, value, label) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta);
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -342,6 +431,7 @@ export function selectOption(ref, value, label) {
   const el = RR(ref);
   if (!el) return { ok: false, error: "ref not found: " + ref };
   if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot modify sensitive payment/auth field" };
   if (el.tagName !== "SELECT") return { ok: false, error: "not a <select>: " + ref };
   if (el.disabled) return { ok: false, error: "select is disabled: " + ref };
   let match = null;
@@ -363,6 +453,20 @@ export function selectOption(ref, value, label) {
 }
 
 export function dragRefs(from, to) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta);
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -372,6 +476,7 @@ export function dragRefs(from, to) {
   const b = RR(to);
   if (!a || !b) return { ok: false, error: "ref not found (from/to)" };
   if (!a.isConnected || !b.isConnected) return { ok: false, error: "element no longer in the page" };
+  if (isSensitive(a) || isSensitive(b)) return { ok: false, error: "blocked: cannot drag sensitive password/payment/OTP field" };
   const dt = new DataTransfer();
   const rb = b.getBoundingClientRect();
   const ra = a.getBoundingClientRect();
@@ -502,6 +607,21 @@ export function readText(maxChars) {
 }
 
 export function refRect(ref) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
@@ -510,6 +630,7 @@ export function refRect(ref) {
   const el = RR(ref);
   if (!el) return { ok: false, error: "ref not found: " + ref };
   if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot interact with sensitive password/payment/OTP field" };
   const VIS = (x) => {
     try {
       if (x.checkVisibility) {
@@ -533,14 +654,39 @@ export function refRect(ref) {
 }
 
 export function focusRef(ref, mustEdit) {
+  const isSensitive = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    const t = (el.getAttribute("type") || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const ac = el.getAttribute("autocomplete") || "";
+    if (/(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i.test(ac)) return true;
+    const meta = [
+      el.getAttribute("name") || "",
+      el.getAttribute("id") || "",
+      el.getAttribute("aria-label") || "",
+      el.getAttribute("placeholder") || "",
+    ].join(" ");
+    return /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i.test(meta) ||
+      Boolean(el.closest && el.closest('input[type="password"]'));
+  };
   const RR = (r) => {
     const S = window.__agyConnectorBridge || {};
     const w = S.byId && S.byId[r];
     return (w && w.deref()) || null;
   };
-  const el = RR(ref);
-  if (!el) return { ok: false, error: "ref not found: " + ref };
-  if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  let el = null;
+  if (ref != null) {
+    el = RR(ref);
+    if (!el) return { ok: false, error: "ref not found: " + ref };
+    if (!el.isConnected) return { ok: false, error: "element no longer in the page: " + ref };
+  } else {
+    el = document.activeElement;
+    if (el && isSensitive(el)) {
+      return { ok: false, error: "blocked: focused element is a sensitive password/payment/OTP field" };
+    }
+    return { ok: true };
+  }
+  if (isSensitive(el)) return { ok: false, error: "blocked: cannot focus sensitive password/payment/OTP field" };
   if (mustEdit) {
     const NON_TEXT = ["button", "submit", "checkbox", "radio", "file", "image", "reset", "range", "color", "hidden"];
     const tag = el.tagName;
@@ -553,6 +699,62 @@ export function focusRef(ref, mustEdit) {
   el.scrollIntoView({ block: "center" });
   if (el.focus) el.focus();
   return { ok: true };
+}
+
+export function collectRedactionGeometry() {
+  const viewport = window.visualViewport;
+  if (!document.documentElement || !viewport || viewport.scale !== 1 ||
+      viewport.offsetLeft !== 0 || viewport.offsetTop !== 0) {
+    return null;
+  }
+  const rects = [];
+  const isTopLevelPdf = document.contentType === "application/pdf";
+  const SENSITIVE_AC = /(password|cc-number|cc-csc|cc-exp|one-time-code|otp)/i;
+  const SENSITIVE_META = /(password|passcode|credit.?card|card.?number|cvv|cvc|ssn|one.?time|otp|secret.?key|api.?key)/i;
+
+  function collect(root) {
+    for (const element of root.querySelectorAll("*")) {
+      const type = element.getAttribute("type") || "";
+      if (isTopLevelPdf && element.tagName === "EMBED" && type.toLowerCase() === "application/pdf") {
+        continue;
+      }
+      const shadow = (typeof chrome !== "undefined" && chrome.dom && typeof chrome.dom.openOrClosedShadowRoot === "function" &&
+        element.namespaceURI === "http://www.w3.org/1999/xhtml")
+        ? chrome.dom.openOrClosedShadowRoot(element)
+        : element.shadowRoot;
+      if (shadow && !collect(shadow)) return false;
+
+      const autocomplete = element.getAttribute("autocomplete") || "";
+      const metadata = ["name", "id", "aria-label", "placeholder"]
+        .map((name) => element.getAttribute(name) || "")
+        .join(" ");
+
+      if (["IFRAME", "FRAME", "FENCEDFRAME", "OBJECT", "EMBED"].includes(element.tagName) ||
+          /^password$/i.test(type) ||
+          SENSITIVE_AC.test(autocomplete) ||
+          SENSITIVE_META.test(metadata)) {
+        const { left, top, right, bottom } = element.getBoundingClientRect();
+        if (![left, top, right, bottom].every(Number.isFinite)) return false;
+        if (right > left && bottom > top && right > 0 && bottom > 0 &&
+            left < viewport.width && top < viewport.height) {
+          rects.push({ left, top, right, bottom });
+        }
+      }
+    }
+    return true;
+  }
+
+  if (!collect(document)) return null;
+  return {
+    pageX: viewport.pageLeft,
+    pageY: viewport.pageTop,
+    width: viewport.width,
+    height: viewport.height,
+    innerWidth: window.innerWidth,
+    innerHeight: window.innerHeight,
+    dpr: window.devicePixelRatio,
+    rects,
+  };
 }
 
 export function setOverlay(active) {

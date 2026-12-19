@@ -1,7 +1,7 @@
 {
   "name": "agy-connector",
   "displayName": "Agy Connector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Connect agy CLI conversations to explicitly attached tabs in your signed-in Chrome profile over an authenticated local loopback broker.",
   "license": "MIT",
   "logo": "assets/logo.png",

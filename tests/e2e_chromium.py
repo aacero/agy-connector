@@ -267,8 +267,14 @@ def call_mcp_with_hook(
     return server.call_tool(tool_name, merged)
 
 
-def parse_tool_json(mcp_result: dict[str, Any]) -> dict[str, Any]:
-    return json.loads(mcp_result["content"][0]["text"])
+def parse_tool_json(mcp_result: dict[str, Any], *, expect_framed: bool = True) -> dict[str, Any]:
+    raw = mcp_result["content"][0]["text"]
+    if not expect_framed:
+        return json.loads(raw)
+    lines = raw.splitlines()
+    assert lines[0].startswith("[BEGIN UNTRUSTED BROWSER DATA ("), f"missing untrusted frame header: {lines[0]!r}"
+    assert lines[-1].startswith("[END UNTRUSTED BROWSER DATA nonce="), f"missing untrusted frame footer: {lines[-1]!r}"
+    return json.loads("\n".join(lines[1:-1]))
 
 
 def run_e2e(browser_binary: Path, headed: bool = False) -> None:
@@ -452,12 +458,12 @@ def run_e2e(browser_binary: Path, headed: bool = False) -> None:
             )
             server.start()
 
-            # 1. bridge_status verifies exact attachment per conversation
-            st_a = parse_tool_json(call_mcp_with_hook(server, state_root, "conv-alpha", "bridge_status"))
+            # 1. bridge_status verifies exact attachment per conversation (raw Hub JSON, not framed)
+            st_a = parse_tool_json(call_mcp_with_hook(server, state_root, "conv-alpha", "bridge_status"), expect_framed=False)
             assert st_a["ok"] is True and st_a["bridge"]["attached"] is True
             assert st_a["bridge"]["binding"]["activeTabId"] == page_a_tab_id
 
-            st_b = parse_tool_json(call_mcp_with_hook(server, state_root, "conv-beta", "bridge_status"))
+            st_b = parse_tool_json(call_mcp_with_hook(server, state_root, "conv-beta", "bridge_status"), expect_framed=False)
             assert st_b["ok"] is True and st_b["bridge"]["attached"] is False
 
             # 2. Unattached conversation conv-beta MUST fail closed
@@ -474,6 +480,7 @@ def run_e2e(browser_binary: Path, headed: bool = False) -> None:
             assert "HIDDEN_SECRET_MUST_NOT_LEAK" not in content
             assert "hunter2-super-secret" not in content
             assert '[redacted]' in content, f"password input not redacted:\n{content}"
+            assert '(sensitive)' in content, f"password input not marked sensitive without ref:\n{content}"
             assert 'C:\\\\path' in content, f"backslash not escaped:\n{content}"
             assert "token=REDACTED" in content and "page=2" in content, f"URL secret not redacted:\n{content}"
 
@@ -496,15 +503,46 @@ def run_e2e(browser_binary: Path, headed: bool = False) -> None:
             assert "HIDDEN_SECRET_MUST_NOT_LEAK" not in read_res["data"]["text"]
             print("[e2e] Live DOM type/select/click/read verified", flush=True)
 
-            # 5. Native MCP screenshot capture
+            # 5. Native MCP screenshot capture (with verified redaction of password input on page-a!)
             shot_res = call_mcp_with_hook(server, state_root, "conv-alpha", "bridge_screenshot")
             assert not shot_res.get("isError"), f"screenshot failed: {shot_res}"
             assert len(shot_res["content"]) == 2
+            shot_meta = parse_tool_json(shot_res)
+            assert shot_meta["ok"] is True and shot_meta["redacted"] is True, f"password field should trigger screenshot redaction: {shot_meta}"
             img_block = shot_res["content"][1]
             assert img_block["type"] == "image" and img_block["mimeType"] == "image/png"
             raw_png = base64.b64decode(img_block["data"])
             assert raw_png[:8] == b"\x89PNG\r\n\x1a\n" and len(raw_png) > 500
-            print(f"[e2e] Native MCP PNG screenshot verified ({len(raw_png)} bytes)", flush=True)
+            print(f"[e2e] Native redacted MCP PNG screenshot verified ({len(raw_png)} bytes)", flush=True)
+
+            # 5b. Pause / Kill switch blocks actions and resumes cleanly
+            cdp_panel.evaluate("(async () => await chrome.runtime.sendMessage({ cmd: 'setPaused', paused: true }))()")
+            paused_res = call_mcp_with_hook(server, state_root, "conv-alpha", "bridge_read")
+            assert paused_res.get("isError") is True and "paused" in paused_res["content"][0]["text"].lower()
+            cdp_panel.evaluate("(async () => await chrome.runtime.sendMessage({ cmd: 'setPaused', paused: false }))()")
+            resumed_res = call_mcp_with_hook(server, state_root, "conv-alpha", "bridge_read")
+            assert not resumed_res.get("isError"), f"resume failed: {resumed_res}"
+            print("[e2e] Pause / Kill switch block & resume verified", flush=True)
+
+            # 5c. Password manager domain blocked
+            blocked_nav = call_mcp_with_hook(
+                server, state_root, "conv-alpha", "bridge_open", {"url": "https://vault.bitwarden.com/"}
+            )
+            assert blocked_nav.get("isError") is True and "blocked" in blocked_nav["content"][0]["text"].lower()
+            print("[e2e] Password manager domain block verified", flush=True)
+
+            # 5d. Optional same-origin lock blocks cross-origin navigation while allowing same-origin
+            cdp_panel.evaluate(
+                "(async () => await chrome.runtime.sendMessage({ cmd: 'saveSettings', settings: { sameOriginOnly: true } }))()"
+            )
+            cross_nav = call_mcp_with_hook(
+                server, state_root, "conv-alpha", "bridge_open", {"url": "https://example.com/"}
+            )
+            assert cross_nav.get("isError") is True and "same-origin" in cross_nav["content"][0]["text"].lower()
+            cdp_panel.evaluate(
+                "(async () => await chrome.runtime.sendMessage({ cmd: 'saveSettings', settings: { sameOriginOnly: false } }))()"
+            )
+            print("[e2e] Same-origin lock verified", flush=True)
 
             # 6. Scoped multi-tab lifecycle (new -> list -> switch -> close) + navigate URL redaction
             new_tab = parse_tool_json(

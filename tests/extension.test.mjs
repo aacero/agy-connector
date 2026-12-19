@@ -15,7 +15,14 @@ import {
   setActiveTab,
 } from "../extension/src/bindings.js";
 import { normalizeLoopbackWsUrl } from "../extension/src/protocol.js";
-import { boundedWaitMs, sanitizeUrl, urlControlReason } from "../extension/src/background.js";
+import {
+  ActionRateLimiter,
+  boundedWaitMs,
+  isExtensionSender,
+  publicSettings,
+  sanitizeUrl,
+  urlControlReason,
+} from "../extension/src/background.js";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -68,6 +75,10 @@ test("background: URL policy, credential redaction, and bounded wait", () => {
   assert.ok(urlControlReason("file:///etc/passwd"));
   assert.ok(urlControlReason("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/index.html"));
   assert.ok(urlControlReason("https://chromewebstore.google.com/detail/foo"));
+  assert.ok(urlControlReason("https://vault.bitwarden.com/#/vault"));
+  assert.ok(urlControlReason("https://my.1password.com/home"));
+  assert.ok(urlControlReason("https://passwords.google.com/"));
+  assert.ok(urlControlReason("https://sub.lastpass.com/vault"));
 
   const clean = sanitizeUrl("https://user:pw@example.com/cb?q=hello&access_token=abc&sig=deadbeef&id=42#token=xyz");
   assert.ok(!clean.includes("user:pw"));
@@ -116,4 +127,34 @@ test("page-actions: snapshot escapes backslashes and quotes", () => {
     src.includes('.replace(/\\\\/g, "\\\\\\\\").replace(/"/g, \'\\\\"\')'),
     "buildSnapshot must escape backslashes before quotes",
   );
+  assert.ok(src.includes("collectRedactionGeometry"), "page-actions must export collectRedactionGeometry");
+});
+
+test("background: sender guard, masked pairingCode, and rate limiter", () => {
+  const extId = "a".repeat(32);
+  const baseUrl = `chrome-extension://${extId}/`;
+  assert.equal(isExtensionSender({ id: extId, url: `${baseUrl}src/sidepanel.html` }, extId, baseUrl), true);
+  assert.equal(isExtensionSender({ id: extId, url: "https://evil.example/" }, extId, baseUrl), false);
+  assert.equal(isExtensionSender({ id: "b".repeat(32), url: `${baseUrl}src/sidepanel.html` }, extId, baseUrl), false);
+  assert.equal(isExtensionSender(null, extId, baseUrl), false);
+
+  const pub = publicSettings({ pairingCode: "super-secret-token-12345", showOverlay: true });
+  assert.equal(pub.pairingCode, "");
+  assert.equal(pub.hasPairingCode, true);
+
+  const pubEmpty = publicSettings({ pairingCode: "" });
+  assert.equal(pubEmpty.hasPairingCode, false);
+
+  const limiter = new ActionRateLimiter(3);
+  assert.equal(limiter.allow("scope-1", 1000), true);
+  assert.equal(limiter.allow("scope-1", 2000), true);
+  assert.equal(limiter.allow("scope-1", 3000), true);
+  assert.equal(limiter.allow("scope-1", 4000), false);
+  assert.equal(limiter.allow("scope-1", 62000), true);
+});
+
+test("background: bindings persist in session storage only", () => {
+  const bgSrc = fs.readFileSync(path.join(REPO_ROOT, "extension", "src", "background.js"), "utf8");
+  assert.ok(bgSrc.includes("chrome.storage.session"), "bindings must use chrome.storage.session");
+  assert.ok(!bgSrc.includes("chrome.storage.local.set({ [STORE.BINDINGS]"), "must not persist bindings to local storage");
 });

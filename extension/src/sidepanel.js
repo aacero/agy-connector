@@ -7,6 +7,7 @@ import { DEFAULT_BRIDGE_URL, DEFAULT_PROFILE_ID } from "./protocol.js";
 const dotEl = document.getElementById("dot");
 const statusEl = document.getElementById("status");
 const bannerEl = document.getElementById("banner");
+const pauseBtn = document.getElementById("pauseBtn");
 const refreshBtn = document.getElementById("refreshBtn");
 const settingsBtn = document.getElementById("settingsBtn");
 
@@ -22,6 +23,7 @@ const browserNameInput = document.getElementById("browserNameInput");
 const bridgeUrlInput = document.getElementById("bridgeUrlInput");
 const pairingCodeInput = document.getElementById("pairingCodeInput");
 const showOverlayInput = document.getElementById("showOverlayInput");
+const sameOriginOnlyCheckbox = document.getElementById("sameOriginOnlyCheckbox");
 const trustedInputCheckbox = document.getElementById("trustedInputCheckbox");
 const unpairBtn = document.getElementById("unpairBtn");
 
@@ -71,12 +73,31 @@ function showBanner(text, isError = false) {
 }
 
 function setupRequired() {
-  return !String((state.settings && state.settings.pairingCode) || "").trim();
+  const s = state.settings || {};
+  return !s.hasPairingCode && !String(s.pairingCode || "").trim();
+}
+
+function renderPauseButton() {
+  const isPaused = Boolean(state.paused);
+  pauseBtn.classList.toggle("paused", isPaused);
+  pauseBtn.textContent = isPaused ? "▶" : "⏸";
+  pauseBtn.title = isPaused ? "Resume browser actions" : "Pause all browser actions (Kill switch)";
+  pauseBtn.setAttribute("aria-label", isPaused ? "Resume" : "Pause");
+  pauseBtn.setAttribute("aria-pressed", String(isPaused));
 }
 
 function renderStatus() {
+  renderPauseButton();
   const needsSetup = setupRequired();
   setupCard.classList.toggle("hidden", !needsSetup || settingsOpen);
+
+  if (state.paused) {
+    dotEl.className = "dot off";
+    statusEl.textContent = "Paused · actions blocked";
+    agentPill.textContent = "paused";
+    agentPill.className = "pill off";
+    return;
+  }
 
   if (needsSetup) {
     dotEl.className = `dot ${state.companionDetected ? "warn" : "off"}`;
@@ -348,8 +369,12 @@ function populateSettingsForm() {
   const s = state.settings || {};
   browserNameInput.value = id.browserName || "";
   bridgeUrlInput.value = s.bridgeUrl || DEFAULT_BRIDGE_URL;
-  pairingCodeInput.value = s.pairingCode || "";
+  pairingCodeInput.value = "";
+  pairingCodeInput.placeholder = s.hasPairingCode
+    ? "Saved (paste new code to replace)"
+    : "Paste code from installer";
   showOverlayInput.checked = s.showOverlay !== false;
+  sameOriginOnlyCheckbox.checked = !!s.sameOriginOnly;
   trustedInputCheckbox.checked = !!s.trustedInput;
 }
 
@@ -374,6 +399,16 @@ async function loadAll() {
 }
 
 // ---- event wiring ----------------------------------------------------------
+
+pauseBtn.addEventListener("click", async () => {
+  const nextPaused = !state.paused;
+  const res = await runtime({ cmd: "setPaused", paused: nextPaused });
+  if (res && res.ok) {
+    state.paused = Boolean(res.paused);
+    showBanner(state.paused ? "Paused — all browser actions are blocked until resumed." : "");
+    renderStatus();
+  }
+});
 
 refreshBtn.addEventListener("click", async () => {
   showBanner("");
@@ -403,20 +438,24 @@ settingsForm.addEventListener("submit", async (ev) => {
     if (!idRes.ok) { showBanner(idRes.error || "Invalid browser name", true); return; }
   }
 
+  const savePayload = {
+    bridgeUrl,
+    showOverlay: showOverlayInput.checked,
+    sameOriginOnly: sameOriginOnlyCheckbox.checked,
+    trustedInput: trustedInputCheckbox.checked,
+  };
+  if (pairingCode) {
+    savePayload.pairingCode = pairingCode;
+  }
   const saveRes = await runtime({
     cmd: "saveSettings",
-    settings: {
-      bridgeUrl,
-      pairingCode,
-      showOverlay: showOverlayInput.checked,
-      trustedInput: trustedInputCheckbox.checked,
-    },
+    settings: savePayload,
   });
   if (!saveRes.ok) {
     showBanner(saveRes.error || "Could not save settings", true);
     return;
   }
-  if (pairingCode) {
+  if (pairingCode || (saveRes.settings && saveRes.settings.hasPairingCode && !state.paired)) {
     await runtime({ cmd: "connect", browserName });
   }
   toggleSettings(false);
@@ -425,7 +464,7 @@ settingsForm.addEventListener("submit", async (ev) => {
 
 unpairBtn.addEventListener("click", async () => {
   await runtime({ cmd: "unpair" });
-  await runtime({ cmd: "saveSettings", settings: { pairingCode: "" } });
+  await runtime({ cmd: "saveSettings", clearPairingCode: true, settings: {} });
   showBanner("Unpaired this Chrome profile.");
   toggleSettings(false);
   await loadAll();
@@ -521,6 +560,11 @@ chrome.runtime.onMessage.addListener((msg) => {
       break;
     case "attachedTabChanged":
       refreshTabs().catch(() => {});
+      break;
+    case "pausedChanged":
+      state.paused = Boolean(msg.paused);
+      if (msg.reason) showBanner(msg.reason, state.paused);
+      renderStatus();
       break;
   }
 });

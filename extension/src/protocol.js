@@ -3,7 +3,7 @@
 
 export const DEFAULT_BRIDGE_URL = "ws://127.0.0.1:8769";
 export const PROTOCOL_VERSION = 1;
-export const EXPECTED_BROKER_VERSION = "0.1.0";
+export const EXPECTED_BROKER_VERSION = "0.2.0";
 export const DEFAULT_PROFILE_ID = "agy";
 
 export const OUT = Object.freeze({
@@ -62,6 +62,7 @@ export const STORE = Object.freeze({
   SETTINGS: "settings",
   BINDINGS: "bindings",
   SELECTED_SCOPE: "selectedScope",
+  PAUSED: "paused",
 });
 
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -69,7 +70,20 @@ export const DEFAULT_SETTINGS = Object.freeze({
   pairingCode: "",
   showOverlay: true,
   trustedInput: false,
+  sameOriginOnly: false,
 });
+
+export const DEFAULT_BLOCKED_DOMAINS = Object.freeze([
+  "chromewebstore.google.com",
+  "1password.com",
+  "my.1password.com",
+  "vault.bitwarden.com",
+  "bitwarden.com",
+  "lastpass.com",
+  "dashlane.com",
+  "keepassxc.org",
+  "passwords.google.com",
+]);
 
 export function normalizeLoopbackWsUrl(raw) {
   const value = String(raw || "").trim() || DEFAULT_BRIDGE_URL;

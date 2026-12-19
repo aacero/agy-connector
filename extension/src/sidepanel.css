@@ -94,6 +94,11 @@ body {
   font-size: 14px;
 }
 .icon-btn:hover { border-color: var(--accent); }
+.icon-btn.paused {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: var(--err);
+  color: var(--err);
+}
 
 .content {
   padding: 12px;

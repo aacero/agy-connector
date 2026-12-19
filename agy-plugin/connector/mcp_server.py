@@ -257,7 +257,7 @@ class AgyConnectorMcpServer:
         auto_start_broker: bool = True,
     ) -> None:
         self.root = scope_token.connector_root(root)
-        self.secret = scope_token.load_or_create_secret(self.root)
+        self.scope_secret = scope_token.load_or_create_scope_secret(self.root)
         self.consumed_nonces: dict[str, float] = {}
         self.client = client or bridge_client.BridgeClient(
             profile_id=DEFAULT_PROFILE_ID,
@@ -280,10 +280,10 @@ class AgyConnectorMcpServer:
             self._started = False
 
     def _verify_scope(self, tool_name: str, args: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
-        # Reload secret if it was rotated on disk since startup.
-        latest = scope_token.load_secret(self.root)
+        # Reload local scope secret if credentials were rotated on disk since startup.
+        latest = scope_token.load_scope_secret(self.root)
         if latest:
-            self.secret = latest
+            self.scope_secret = latest
         raw_token = args.get("_agy_scope")
         if not raw_token:
             return None, (
@@ -292,7 +292,7 @@ class AgyConnectorMcpServer:
             )
         try:
             conv_id = scope_token.verify_scope_token(
-                self.secret,
+                self.scope_secret,
                 str(raw_token),
                 tool_name,
                 consumed_nonces=self.consumed_nonces,
@@ -314,10 +314,27 @@ class AgyConnectorMcpServer:
         args.pop("_agy_scope", None)
 
         if name == "bridge_status":
+            if conv_id is None:
+                return {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(
+                                {
+                                    "ok": True,
+                                    "bridge": {
+                                        "connected": self.client.connected,
+                                        "scopeVerified": False,
+                                        "scopeWarning": scope_err,
+                                    },
+                                },
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ]
+                }
             status = self.client.refresh_status(session_id=conv_id)
-            status["scopeVerified"] = conv_id is not None
-            if scope_err:
-                status["scopeWarning"] = scope_err
+            status["scopeVerified"] = True
             return {
                 "content": [{"type": "text", "text": json.dumps({"ok": True, "bridge": status}, ensure_ascii=False)}]
             }
@@ -339,30 +356,44 @@ class AgyConnectorMcpServer:
 
         result = self.client.request(action, session_id=conv_id, timeout=timeout)
         if result.get("ok") is not True:
+            framed_err = scope_token.frame_untrusted_browser_data(
+                f"{name}_error", json.dumps(result, ensure_ascii=False)
+            )
             return {
                 "isError": True,
-                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "content": [{"type": "text", "text": framed_err}],
             }
 
-        # Special-case screenshots so agy receives a native MCP image content block!
+        # Special-case screenshots so agy receives a native MCP image content block + framed metadata!
         if name == "bridge_screenshot":
             data = result.get("data") or {}
             data_url = str(data.get("dataUrl") or "")
             prefix = "data:image/png;base64,"
             if data_url.startswith(prefix):
                 b64 = data_url[len(prefix) :]
+                meta = {
+                    "ok": True,
+                    "mimeType": "image/png",
+                    "bytesApprox": (len(b64) * 3) // 4,
+                    "redacted": bool(data.get("redacted")),
+                }
                 return {
                     "content": [
                         {
                             "type": "text",
-                            "text": json.dumps({"ok": True, "mimeType": "image/png", "bytesApprox": (len(b64) * 3) // 4}),
+                            "text": scope_token.frame_untrusted_browser_data(
+                                "bridge_screenshot_meta", json.dumps(meta, ensure_ascii=False)
+                            ),
                         },
                         {"type": "image", "data": b64, "mimeType": "image/png"},
                     ]
                 }
 
+        framed = scope_token.frame_untrusted_browser_data(
+            name, json.dumps(result, ensure_ascii=False)
+        )
         return {
-            "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
+            "content": [{"type": "text", "text": framed}]
         }
 
     def handle_request(self, message: dict[str, Any]) -> Optional[dict[str, Any]]:
